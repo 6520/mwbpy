@@ -1,0 +1,15 @@
+{
+  "role": "connect",
+  "listen_port": 25900,
+  "peer_host": "192.168.1.35",
+  "peer_port": 25900,
+  "shared_key": "8vRUlDIajXLd2ZUG",
+  "peer_side": "right",
+  "name": "",
+  "inject": true,
+  "hooks": true,
+  "heartbeat": 2.0,
+  "dead_after": 8.0,
+  "log_level": "INFO",
+  "log_dir": ""
+}
