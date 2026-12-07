@@ -34,8 +34,9 @@ Thumbs.db
 
 # 日志
 *.log
-# 打包产物
+# 打包产物：只保留当前版本 mwbpy.exe 入库，备份版本不推
 *.exe
+!mwbpy.exe
 # 日志文件夹
 logs/
 # 百度网盘临时文件
