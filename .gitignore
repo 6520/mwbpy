@@ -43,6 +43,15 @@ logs/
 *.baiduyun.uploading.cfg
 # 项目内部数据
 .workbuddy/
+# 设计过程稿与开发期预览图（本地保留，不入库）
+design/
+pin_recapture_demo.png
+snap_tab_preview.png
+toolbar_icons_zoom.png
+toolbar_preview_640.png
+ui_polish_preview.png
+ui_tooltip_zoom.png
+probe_wheel.py
 # 机器特定配置（含本机 IP 与 shared_key，不入库）
 config.json
 # 临时扫描结果
