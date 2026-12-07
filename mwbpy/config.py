@@ -8,7 +8,26 @@ from dataclasses import asdict, dataclass, field
 DEFAULT_PORT = 25900
 # 内置默认共享口令：单 exe 免配置文件时使用。两端运行同一个 exe，
 # 内置口令天然一致，可直接握手；需要更高私密性时可用命令行 --key 覆盖。
-DEFAULT_SHARED_KEY = "8vRjlDIajXLd2ZUG"
+# 必须与仓库根目录 config.json 的 shared_key 完全一致：一台带 config.json、
+# 另一台只用单 exe（走内置默认值）时，两处差一个字符就会一直握手失败。
+DEFAULT_SHARED_KEY = "8vRUlDIajXLd2ZUG"
+
+
+def app_dir() -> str:
+    """程序所在目录。
+
+    单文件 exe 运行时会被 PyInstaller 解压到 %TEMP%\\_MEIxxxx\\，此时
+    sys.executable 指向临时目录，用它定位「程序旁边的文件」(config.json、
+    日志) 会失败。正确做法是取 sys.argv[0]——即用户实际双击的那个 exe 路径。
+    """
+    if getattr(sys, "frozen", False):
+        p = sys.argv[0]
+        if p:
+            d = os.path.dirname(os.path.abspath(p))
+            if d:
+                return d
+    # 开发态（python -m）或兜底
+    return os.path.dirname(os.path.abspath(sys.executable))
 
 
 @dataclass
@@ -30,6 +49,9 @@ class Config:
     # 留空或未配置该机器 → 自动按"本机物理宽度 / 对端物理宽度"缩放，
     # 消除两台电脑 DPI/分辨率差异。手动填值可覆盖自动值，如 {"DESKTOP-99LFME0": 1.5}。
     dpi_scale: dict = field(default_factory=dict)
+    # config.json 实际加载路径（空=未从文件加载，用内置默认）。用于日志排查
+    # "配置到底有没有生效"，避免单文件 exe 解压到临时目录后找不到旁边 config.json。
+    loaded_from: str = ""
     # 被对端控制(remote_in)时，本机用户移动鼠标即可抢回控制权（防锁死安全网）；
     # 抢回后本机鼠标停止移动 grab_idle 秒，自动把控制权交还对端。
     grab: bool = True
@@ -52,7 +74,7 @@ class Config:
             # 同步（百度网盘），共用一份 logs 会让 status.json 互相覆盖，连"是否已有
             # 实例在跑"的判断都会被对面那台的心跳骗成真的。
             if getattr(sys, "frozen", False):
-                base = os.path.dirname(os.path.abspath(sys.executable))
+                base = app_dir()
             else:
                 base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             host = os.environ.get("COMPUTERNAME", "unknown")
@@ -67,7 +89,9 @@ class Config:
         with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
         known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
-        return cls(**known).normalized()
+        cfg = cls(**known).normalized()
+        cfg.loaded_from = path
+        return cfg
 
     def save(self, path: str):
         with open(path, "w", encoding="utf-8") as f:

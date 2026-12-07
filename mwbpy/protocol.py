@@ -65,8 +65,14 @@ def encode_hello_ack(name: str, version: str, screen=None, side: str = None) -> 
     return bytes([HELLO_ACK]) + body
 
 
-def encode_move(dx: int, dy: int) -> bytes:
-    return bytes([MOVE]) + struct.pack("<hh", _clamp16(dx), _clamp16(dy))
+def encode_move(dx: int, dy: int, src_dpi: int = 0) -> bytes:
+    """相对位移消息。
+
+    src_dpi：发送端「光标当前所在显示器」的 DPI（严谨版按屏取 DPI 用）。
+    接收端据此算 scale = 源屏DPI ÷ 落点屏DPI，跨扩展屏/投影仪也精确。
+    旧端不携带（src_dpi=0），接收端收到 0 即退回主屏/宽度比旧逻辑，向后兼容。
+    """
+    return bytes([MOVE]) + struct.pack("<hhH", _clamp16(dx), _clamp16(dy), int(src_dpi) & 0xFFFF)
 
 
 def encode_button(idx: int, down: bool) -> bytes:
@@ -117,8 +123,12 @@ def decode(msg: bytes):
     if t == HELLO or t == HELLO_ACK or t == INFO:
         return t, json.loads(body or b"{}")
     if t == MOVE:
-        dx, dy = struct.unpack("<hh", body)
-        return t, {"dx": dx, "dy": dy}
+        if len(body) >= 6:
+            dx, dy, src_dpi = struct.unpack("<hhH", body[:6])
+        else:
+            dx, dy = struct.unpack("<hh", body[:4])
+            src_dpi = 0
+        return t, {"dx": dx, "dy": dy, "src_dpi": src_dpi}
     if t == BUTTON:
         idx, down = struct.unpack("<BB", body)
         return t, {"idx": idx, "down": bool(down)}

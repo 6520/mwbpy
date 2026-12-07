@@ -40,3 +40,12 @@ Thumbs.db
 logs/
 # 百度网盘临时文件
 *.baiduyun.uploading.cfg
+# 项目内部数据
+.workbuddy/
+# 机器特定配置（含本机 IP 与 shared_key，不入库）
+config.json
+# 临时扫描结果
+f_scan_result.txt
+# 测试 spec
+test_ico.spec
+test_ico_o1.spec

@@ -159,12 +159,25 @@ class Link:
     def _handshake(self, sock):
         self._crypto = crypto.SessionCrypto(self.cfg.shared_key)
         sock.settimeout(6.0)
-        # 把本机物理分辨率随 HELLO 带给对端，用于 DPI/分辨率缩放
+        # 把本机物理分辨率 / DPI / 鼠标速度档随 HELLO 带给对端：
+        # - w/h：旧版对端也能用「物理宽比」缩放，向后兼容；
+        # - dpi：新对端按「DPI 比」缩放（方向：本机DPI/对端DPI），跨不同缩放屏时
+        #   让对端光标在本机的物理速度与其在自己机器上一致；
+        # - mspeed：本机「鼠标速度」档位（SPI_GETMOUSESPEED），两台档位不同时再修正。
         try:
             _l, _t, _w, _h = W.virtual_screen()
         except Exception:
             _w = _h = 0
         _scr = {"w": _w, "h": _h} if (_w > 0 and _h > 0) else None
+        if _scr:
+            try:
+                _scr["dpi"] = int(W.get_system_dpi() or 0)
+            except Exception:
+                _scr["dpi"] = 0
+            try:
+                _scr["mspeed"] = int(W.get_mouse_speed() or 10)
+            except Exception:
+                _scr["mspeed"] = 10
         if self.cfg.role == "connect":
             self._write(sock, P.encode_hello(self.cfg.name, "1.0", self.cfg.peer_side, _scr))
             t, payload = self._read(sock)

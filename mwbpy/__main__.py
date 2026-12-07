@@ -58,6 +58,10 @@ def build_parser():
     p.add_argument("--gui", action="store_true", help="以图形界面方式运行（显示本机IP/输入对方IP连接/开机自启）")
     p.add_argument("--start-hidden", dest="start_hidden", action="store_true",
                    help="启动后隐藏到系统托盘、不弹主窗口（供开机自启使用）")
+    p.add_argument("--wait-exit", dest="wait_exit", type=int, default=0,
+                   help="（管理员模式重启内部使用）等待指定 PID 的旧实例退出后再继续")
+    p.add_argument("--send", nargs="*", metavar="PATH",
+                   help="（右键菜单内部使用）把若干文件/文件夹投进发送队列后立刻退出")
     return p
 
 
@@ -271,6 +275,51 @@ def cmd_selfcheck(duration=3.0):
              counts["move"], counts["button"], counts["wheel"], counts["key"], tuple(last))
     ok_all = counts["move"] > 0 and counts["key"] > 0
     log.info("自检结论：%s", "通过" if ok_all else "未采集到完整输入，请检查是否有其他程序占用了钩子")
+    # 界面构建自检：CLI 自检原本完全不碰 tkinter，曾漏掉 _build_snap_tab 把
+    # wraplength 误传 .pack() 的启动期 TclError（真机一启动就退出、界面根本出不来）。
+    # 这里在冻结环境里真实构建一次页签，把「界面能起来」也纳入自检。
+    try:
+        import tkinter as tk
+        from tkinter import ttk
+        from .gui import App
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            nb = ttk.Notebook(root)
+            stub = App.__new__(App)      # 不跑 __init__，不启核心/端口/钩子
+            stub._snap = None
+            stub._build_snap_tab(nb)
+            root.update()
+        finally:
+            root.destroy()
+        log.info("界面构建自检：通过（截图页可正常创建）")
+    except Exception as exc:
+        log.error("界面构建自检失败：%r", exc)
+        return 3
+    # 抓屏链路自检：把「是否出现通道错位绿色花屏」明确写进日志。换一台电脑
+    # 若再出现花屏，跑一次 --selfcheck 就能看到抓屏方式 / 颜色噪声 / 是否修复。
+    try:
+        from . import snap as SN
+        im, _rc = SN.capture_cursor_monitor_ex()
+        bad, paired = SN.channel_noise(im)
+        log.info("抓屏自检：build=%s 尺寸=%s 颜色噪声=%.4f/%.4f 异常=%s",
+                 SN.BUILD_TAG, im.size, bad, paired, SN._is_channel_broken(im))
+    except Exception as exc:
+        log.warning("抓屏自检未完成（不影响其它自检结论）：%r", exc)
+    # 备份索引位置自检：必须在程序所在目录，绝不能回落到备份目标目录
+    # （目标常被网盘同步，长期占用的 sqlite 会一直同步失败）。
+    try:
+        import tempfile
+        from . import backup as BK
+        probe_dst = os.path.join(tempfile.gettempdir(), "mwbpy_selfcheck_dst")
+        bcfg = BK.BackupConfig(src=tempfile.gettempdir(), dst=probe_dst)
+        bpath = BK.index_path(bcfg)
+        assert not BK._is_within(bpath, os.path.abspath(probe_dst)), \
+            "索引又落回备份目标目录了"
+        log.info("备份索引自检：%s（不在备份目录内）", bpath)
+    except Exception as exc:
+        log.error("备份索引自检失败：%r", exc)
+        return 4
     return 0 if ok_all else 2
 
 
@@ -286,6 +335,11 @@ def _ensure_stream_encoding():
 
 def main(argv=None):
     _ensure_stream_encoding()
+    # 缩短 GIL 切换间隔（默认 5ms）：本进程的 Raw Input 泵线程是实时关键路径，
+    # 快速移动时事件率可达每秒数千；默认间隔下泵线程会被钩子/界面/网络线程
+    # 饿到吞吐减半，积压超出系统缓冲即丢微动（表现为跨机快速移动偏慢）。
+    # 受控实验：3 个忙线程下注入流 45.7s -> 6.6s。对吞吐的总体代价可忽略。
+    sys.setswitchinterval(0.0005)
     args = build_parser().parse_args(argv)
 
     # 打包后的 exe 被直接双击、没有带任何参数时，默认进入图形界面，
@@ -303,10 +357,17 @@ def main(argv=None):
     if not args.config:
         # 没写 --config 时默认找程序旁边的 config.json：否则直接双击 exe 会
         # 因为口令为空抛一堆 Python 栈，看起来像"程序坏了"。
-        for cand in (os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "config.json"),
-                     "config.json"):
+        # 单文件 exe 解压到 %TEMP%\_MEIxxxx，sys.executable 指向临时目录，
+        # 因此必须用 sys.argv[0] 的实际 exe 目录（C.app_dir）去找 config.json。
+        _app = C.app_dir()
+        _searched = [
+            os.path.join(_app, "config.json"),
+            os.path.join(os.getcwd(), "config.json"),
+            "config.json",
+        ]
+        for cand in _searched:
             if os.path.exists(cand):
-                args.config = cand
+                args.config = os.path.abspath(cand)
                 break
     if args.config:
         if not os.path.exists(args.config):
@@ -318,13 +379,34 @@ def main(argv=None):
     except ValueError as exc:
         print(f"配置有问题：{exc}", file=sys.stderr)
         return 1
+
     setup(cfg.log_level, cfg.log_dir)
     log = get_logger()
+    # 明确告知配置到底从哪来的：之前单文件 exe 解压到临时目录后，用
+    # sys.executable 找 config.json 永远找不到，导致 dpi_scale 不生效而不知情。
+    if cfg.loaded_from:
+        log.info("[配置] 已加载配置文件: %s", cfg.loaded_from)
+        if cfg.dpi_scale:
+            log.info("[配置] dpi_scale = %s", cfg.dpi_scale)
+    else:
+        log.info("[配置] 未加载外部 config.json（使用内置默认；如需自定义请把 config.json 放在 exe 旁边）")
+    # 致命崩溃把 C 级栈落盘：exe 控制台隐藏，控制台看不到崩溃原因，
+    # 下次若再现“程序自己退出”，把 logs/fault.log 一并发来即可定位。
+    W.enable_fault_log(cfg.log_dir)
+
+    # 资源管理器右键「传送到对面电脑」会为每次点击启动一个一次性进程。
+    # 在任何核心启动之前拦截：只把路径写进 sendqueue，由常驻实例扫描发送。
+    # 日志必须先 setup：这个进程无控制台，print 用户看不到，只有写进日志文件
+    # 才能判断"到底点没点到、路径有没有传进来"。
+    if args.send is not None:
+        from .share import cmd_send
+        return cmd_send(args.send, cfg)
 
     # 图形界面：显示本机IP / 输入对方IP连接 / 开机自启（它自己会做单实例检查）
     if args.gui:
         from .gui import run_gui
-        return run_gui(cfg, start_hidden=getattr(args, "start_hidden", False))
+        return run_gui(cfg, start_hidden=getattr(args, "start_hidden", False),
+                       wait_exit=int(getattr(args, "wait_exit", 0) or 0))
 
     # 单实例判活：看另一个实例的 status.json 是否还在持续更新（每 5 秒一次）。
     # 这样"上次没退干净、进程杀不掉但已经不干活"的残留不会挡路；
@@ -368,6 +450,43 @@ def main(argv=None):
             return 3
 
     link.start()
+
+    # 文件共享：独立端口 + 独立线程。起不来（端口被占/目录不可写）也绝不影响键鼠共享。
+    share = None
+    try:
+        from .share import ShareManager, load_share_config
+        scfg = load_share_config(cfg)
+        if scfg.enabled:
+            def _share_peer_ip():
+                if not link.connected:
+                    return ""
+                if cfg.role == "connect":
+                    return cfg.peer_host
+                return (getattr(link, "_peer_addr", "") or "").split(":")[0]
+
+            share = ShareManager(cfg, scfg, peer_ip_fn=_share_peer_ip)
+            share.start()
+    except Exception as exc:
+        log.warning("文件共享通道启动失败（键鼠共享不受影响）：%r", exc)
+        share = None
+
+    # 传送热键：纯观察式，钩子已经起来了，动态挂上观察回调即可，不用重启钩子。
+    trigger = None
+    try:
+        from .hotkey import ShareTrigger, load_hotkey_config
+
+        def _hotkey_event(kind, data):
+            if kind == "hotkey":
+                log.info("[传送热键] %s", data.get("message", ""))
+
+        trigger = ShareTrigger(lambda: share, _hotkey_event,
+                               load_hotkey_config(cfg))
+        trigger.start()
+        if hooks is not None:
+            hooks.key_observer = trigger.observe
+    except Exception as exc:
+        log.warning("传送热键启动失败（键鼠共享不受影响）：%r", exc)
+        trigger = None
 
     stop = threading.Event()
     done = threading.Event()
@@ -446,6 +565,16 @@ def main(argv=None):
             if args.status:
                 log.info("[状态] %s", engine.status_line())
     finally:
+        if trigger is not None:
+            try:
+                trigger.stop()
+            except Exception:
+                pass
+        if share is not None:
+            try:
+                share.stop()
+            except Exception:
+                pass
         write_status("进程退出")
         log.info("正在退出：收回控制权、卸载钩子、断开连接")
         try:
